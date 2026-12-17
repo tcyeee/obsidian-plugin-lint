@@ -2,13 +2,15 @@
 
 A [Claude Code](https://claude.com/claude-code) / Agent **skill** that runs a static-analysis lint pass over an Obsidian plugin before release.
 
-It covers everything the Obsidian community **submission bot** flags, plus the official ESLint rules and CSS best practices — each rule keyed to the exact warning message so you can paste a bot warning and get the fix:
+Paste an Obsidian community **submission bot** report to look up the checks and suggested fixes.
 
-- **Official ESLint rules** (`obsidianmd/eslint-plugin`) — inline styles, `innerHTML`, default hotkeys, `this.app`, `normalizePath()`, sentence case
+- **Behavior** — direct filesystem access, vault enumeration, clipboard access and individual vault reads
+- **Obsidian API and ESLint rules** — `requestUrl` for network requests, inline styles, `innerHTML`, default hotkeys, `this.app`, `normalizePath()`, sentence case
 - **CSS best practices** — CSS variables, `!important`, full 6-digit hex, duplicate properties, `:has()` performance
+- **CSSOM** — deprecated `CSSRule.type` checks
 - **Popout-window safety** — `activeDocument` vs `window.` timers vs `.instanceOf()`, with the exact bot wording for each
-- **TypeScript type-safety** — `loadData()` casts, `strictBindCallApply`, `no-misused-promises`, unnecessary assertions, regex pitfalls
-- **manifest.json / dependencies / release workflow** — `minAppVersion` API gating, `pnpm audit` overrides, build-provenance attestation
+- **TypeScript and JavaScript** — unsafe member access, arguments and assignments, `strictBindCallApply`, `no-misused-promises`, unnecessary assertions, `no-control-regex`
+- **manifest.json / dependencies / release workflow** — `minAppVersion` API gating, direct and transitive dependency advisories including [`semver`](https://github.com/advisories/GHSA-rfgr-cjwv-66j6), build-provenance attestation
 
 ## Install
 
@@ -31,9 +33,11 @@ Invoke it explicitly:
 
 ## Report format
 
+Findings are grouped under **Behavior**, **Source code** and **Dependencies**. Pass entries omit the fix. Dependency warnings include the resolved version, dependency path and advisory link.
+
 ```
 [FILE:LINE]  <full offending line>
-  Rule:  <rule name>
+  Rule:  <Warning | Recommendation | Pass> — <rule name>
   Fix:   <what to change>
 ```
 

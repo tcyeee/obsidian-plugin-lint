@@ -1,6 +1,6 @@
 ---
 name: obsidian-plugin-lint
-description: 'Use when asked to lint, check, or review an Obsidian plugin''s CSS or code for style violations. Triggers on "lint", "检查代码", "check styles", before committing/releasing a plugin, or when seeing submission bot warnings: "Avoid !important", "Use the full 6-digit hex format", "Unexpected duplicate", "Unexpected browser feature", "Unexpected unknown type selector", "Unsafe assignment to innerHTML", "Sets styles directly instead of using CSS classes", "Unsafe call of an error or any typed value", "Unsafe member access on an error or any typed value", "Unsafe assignment of an error or any typed value", "Passes unsafe values into typed parameters", "This assertion is unnecessary since the receiver accepts the original type of the expression", "This assertion is unnecessary since it does not change the type of the expression", "overrides all other types in this union type", "display is deprecated", "Use getSettingDefinitions instead", "does not implement getSettingDefinitions", "will not appear in Obsidian''s settings search", "Creating and attaching "style" elements is not allowed", "Uses Obsidian APIs newer than the declared minAppVersion", "Avoid unnecessary logging to console", "Obsidian''s configuration folder is not necessarily .obsidian", "Use Vault#configDir to get the current value", "is defined but never used", "Use ''FileManager.trashFile()'' instead of ''Vault.trash()''", "setWarning is deprecated", "builtin-modules" should be replaced with an alternative package". Also handles the "/obsidian-plugin-publish [version]" release workflow — commit outstanding work, generate version.md from git history since the last release tag, bump manifest.json/package.json, tag, and push to trigger the release pipeline. Triggers on "/obsidian-plugin-publish", "发布插件", "打个 release", "bump version and tag".'
+description: 'Use for Obsidian plugin lint and submission bot reports (Behavior, Source code, Dependencies), including Direct Filesystem Access, Vault Enumeration, Clipboard Access, Vault Read, popout window compatibility, no-misused-promises, no-control-regex, fetch/requestUrl, deprecated CSSRule.type and semver vulnerability advisories. Triggers on "lint", "检查代码", "check styles", before committing/releasing a plugin, or when seeing submission bot warnings: "Avoid !important", "Use the full 6-digit hex format", "Unexpected duplicate", "Unexpected browser feature", "Unexpected unknown type selector", "Unsafe assignment to innerHTML", "Sets styles directly instead of using CSS classes", "Unsafe call of an error or any typed value", "Unsafe member access on an error or any typed value", "Unsafe assignment of an error or any typed value", "Passes unsafe values into typed parameters", "This assertion is unnecessary since the receiver accepts the original type of the expression", "This assertion is unnecessary since it does not change the type of the expression", "overrides all other types in this union type", "display is deprecated", "Use getSettingDefinitions instead", "does not implement getSettingDefinitions", "will not appear in Obsidian''s settings search", "Creating and attaching "style" elements is not allowed", "Uses Obsidian APIs newer than the declared minAppVersion", "Avoid unnecessary logging to console", "Obsidian''s configuration folder is not necessarily .obsidian", "Use Vault#configDir to get the current value", "is defined but never used", "Use ''FileManager.trashFile()'' instead of ''Vault.trash()''", "setWarning is deprecated", "builtin-modules" should be replaced with an alternative package". Also handles "/obsidian-plugin-publish [version]", "发布插件", "打个 release", "bump version and tag".'
 model: haiku
 ---
 
@@ -8,7 +8,7 @@ model: haiku
 
 ## Overview
 
-Static analysis pass for Obsidian plugin code. Covers both official Obsidian ESLint rules and general CSS best practices. Run before every release.
+Run before every release. Review **Behavior** (vault, filesystem and clipboard access), **Source code** (Obsidian APIs, typed ESLint rules and CSS) and **Dependencies** (resolved versions and advisories). Keep the bot's Warning, Recommendation and Pass levels in the report.
 
 ## Rules
 
@@ -28,6 +28,7 @@ Source: https://github.com/obsidianmd/eslint-plugin
 | `normalizePath()` | User-defined paths passed to Vault API without normalizing | Wrap with `normalizePath()` from `obsidian` |
 | No console logging | `console.log`/`console.info` left in for routine, non-error events | Remove it; keep `console.error`/`console.warn` only for failures a bug report would need to diagnose |
 | Don't hardcode `.obsidian` | A literal `".obsidian"` path segment building a config-folder path | Use `Vault#configDir` (`this.app.vault.configDir`) — the user can rename this folder |
+| Network requests | `fetch()` or `window.fetch()` | Import `requestUrl` from `obsidian` and adapt response handling |
 
 ### CSS Best Practices (official docs recommendation, not enforced by eslint-plugin)
 
@@ -211,7 +212,7 @@ body.mac-sidebar.minimalism-ui-sidebar-prop-focus .suggestion-container { ... }
 
 ```typescript
 // One closest() per focus change — far cheaper than :has re-invalidation.
-// Use activeDocument / activeWindow (popout-window safe), not bare document / setTimeout.
+// Use activeDocument for DOM access and window for timers.
 const SEL = '.workspace-split.mod-left-split .metadata-property-value';
 const sync = () => activeDocument.body.classList.toggle(
     'minimalism-ui-sidebar-prop-focus',
@@ -219,7 +220,7 @@ const sync = () => activeDocument.body.classList.toggle(
 );
 activeDocument.addEventListener('focusin', sync);
 // focusout fires before focus settles → re-check next tick
-activeDocument.addEventListener('focusout', () => activeWindow.setTimeout(sync, 0));
+activeDocument.addEventListener('focusout', () => window.setTimeout(sync, 0));
 ```
 
 Implement as a `Feature` (apply/remove) so listeners are torn down on unload. For non-focus state (class/attribute toggled by another plugin), drive the same marker-class toggle from a `MutationObserver` instead of focus events.
@@ -543,7 +544,13 @@ Obsidian 支持笔记在独立弹出窗口（popout window）中打开。跨窗�
 
 **2. 定时器函数 → `window.*`**（不是 `activeWindow`，也不是裸用）
 
-> 机器人原文：`Use 'window.setTimeout()' instead of 'activeWindow.setTimeout()'. Timer functions should use 'window'.` · `Use 'window.requestAnimationFrame()' instead of 'requestAnimationFrame()' for popout window compatibility.`
+**Warning**（机器人原文）
+
+- `Use 'window.setTimeout()' instead of 'setTimeout()' for popout window compatibility.`
+- `Use 'window.clearTimeout()' instead of 'clearTimeout()' for popout window compatibility.`
+- `Use 'window.setInterval()' instead of 'setInterval()' for popout window compatibility.`
+- `Use 'window.setTimeout()' instead of 'activeWindow.setTimeout()'. Timer functions should use 'window'.`
+- `Use 'window.requestAnimationFrame()' instead of 'requestAnimationFrame()' for popout window compatibility.`
 
 | 违规（裸用 **或** `activeWindow.`） | Fix |
 |------|-----|
@@ -574,7 +581,7 @@ Obsidian 支持笔记在独立弹出窗口（popout window）中打开。跨窗�
 # 1. 裸用 document（非 activeDocument）
 grep -rn "\bdocument\." src/ main.ts | grep -v "activeDocument\."
 # 2. 定时器：裸用或 activeWindow（都要改成 window.）
-grep -rEn "activeWindow\.(setTimeout|clearTimeout|setInterval|clearInterval|requestAnimationFrame|cancelAnimationFrame)|(^|[^.])(setTimeout|clearTimeout|setInterval|clearInterval|requestAnimationFrame|cancelAnimationFrame)\(" src/ main.ts | grep -v "window\."
+rg -n -t ts -t js '(^|[^.$\w])(activeWindow\.)?((set|clear)(Timeout|Interval)|(request|cancel)AnimationFrame)\s*\(' .
 # 3. DOM instanceof（Element / HTMLElement / Node）
 grep -rn "instanceof \(Element\|HTMLElement\|Node\)" src/ main.ts
 ```
@@ -592,6 +599,44 @@ window.setTimeout(() => overlay.remove(), 300);
 window.requestAnimationFrame(() => layout());
 if (node.instanceOf(Element)) { /* ... */ }
 ```
+
+### CSSRule.type 已弃用
+
+**Recommendation** — `type` is deprecated. [MDN Reference](https://developer.mozilla.org/docs/Web/API/CSSRule/type)
+
+```bash
+rg -n -t ts -t js 'CSSRule\.[A-Z_]+_RULE\b|\b\w*[Rr]ule\??\.type\b' .
+```
+
+搜索结果只覆盖常见命名。结合类型信息检查 `sheet.cssRules` 遍历中的 `CSSRule.type`，保留 `input.type`、`event.type` 等无关字段。
+可用 `rule.constructor.name` 区分规则。
+将 `CSSRule.STYLE_RULE`、`MEDIA_RULE`、`SUPPORTS_RULE` 分支分别映射到 `'CSSStyleRule'`、`'CSSMediaRule'`、`'CSSSupportsRule'`。
+若分支还需要 TypeScript 收窄类型，可用样式表所属窗口的构造函数做 `instanceof` 判断。`CSSRule` 没有 DOM 节点的 `.instanceOf()` 方法。
+
+## Checking network requests
+
+**Warning** — Unexpected use of 'fetch'. Use the built-in `requestUrl` function instead of `fetch` for network requests in Obsidian.
+
+```bash
+rg -n -t ts -t js '\bfetch\s*\(' .
+```
+
+确认命中的是插件运行时的网络请求。迁移时保留请求方法、请求头和请求体，并核对 [Obsidian API 类型声明](https://github.com/obsidianmd/obsidian-api/blob/master/obsidian.d.ts)。
+`requestUrl` 默认在 HTTP 状态码 ≥ 400 时抛错。原代码若检查 `response.ok`，可用 `throw: false` 保留手动处理状态码的逻辑。
+
+```typescript
+import { requestUrl } from 'obsidian';
+
+async function loadText(url: string): Promise<string> {
+    const response = await requestUrl({ url, throw: false });
+    if (response.status < 200 || response.status >= 300) {
+        throw new Error(`HTTP ${response.status}`);
+    }
+    return response.text;
+}
+```
+
+`text`、`arrayBuffer`、`json` 是响应属性。将 `response.json` 先赋给 `unknown`，校验结构后再使用。
 
 ## Checking for unnecessary console logging
 
@@ -661,6 +706,31 @@ await app.fileManager.trashFile(file);
 `FileManager.trashFile` requires Obsidian **1.6.6** (`no-unsupported-api` fires below that) — if `manifest.json`'s `minAppVersion` is older, this is the same "fix the API vs. raise the floor" tradeoff as the `getSettingDefinitions()` migration below: either bump `minAppVersion` to `1.6.6`+ (and `versions.json`'s entry for the next release) and switch the call, or confirm with the maintainer that keeping `Vault.trash()` at the current `minAppVersion` is acceptable and leave the Warning unaddressed (it's non-blocking). Don't silently keep `Vault.trash()` while claiming the bot finding is fixed — a stale comment explaining "why not trashFile" (like the one this rule was discovered from, which cited a `minAppVersion` that no longer matched reality once the floor had already moved for other reasons) is worse than no comment, because the next person trusts it instead of re-checking.
 
 ## TypeScript 类型安全
+
+### 同一表达式触发多条 `no-unsafe-*` 警告
+
+用插件项目的 `tsconfig.json` 和启用了类型信息的 ESLint 检查。按文件、位置和规则记录诊断，同一行可能有多个成员访问。沿调用链回溯到最早失去类型的位置。
+
+| Warning | 规则 | 检查点 |
+|---------|------|--------|
+| Unsafe member access on an `error` or `any` typed value | `@typescript-eslint/no-unsafe-member-access` | 读取属性或下标前确认对象类型 |
+| Passes unsafe values into typed parameters | `@typescript-eslint/no-unsafe-argument` | 核对实参与形参，先验证传入值 |
+| Unsafe assignment of an `error` or `any` typed value | `@typescript-eslint/no-unsafe-assignment` | 检查赋值右侧的返回类型 |
+
+`error` 可能来自无法解析的导入或缺失的类型声明，先运行项目的类型检查并修复上游错误。对于 `JSON.parse` 等返回的 `any`，在入口接收为 `unknown`，通过校验后再访问成员、赋值或传参。修复后重跑类型检查和 ESLint。
+
+```typescript
+import { normalizePath } from 'obsidian';
+
+function readPath(raw: string): string {
+    const data: unknown = JSON.parse(raw);
+    if (typeof data !== 'object' || data === null ||
+        !('path' in data) || typeof data.path !== 'string') {
+        throw new Error('Expected a string path');
+    }
+    return normalizePath(data.path);
+}
+```
 
 ### `unknown` 与其他类型组成联合类型 → `no-redundant-type-constituents`
 
@@ -771,9 +841,11 @@ origBack();                                     // no-unsafe-call
 
 > 判断信号：若审核报告里 `no-unsafe-*` 几乎都落在 `xxx.bind(...)` 的赋值/调用处，几乎可断定就是这个开关没开。开启后先 `grep -rn "\.bind(\|\.call(\|\.apply(" src/ main.ts` 核对各处 `this` 绑定正确，再 `tsc -noEmit` 确认无新错误——本选项只会让类型更精确，极少引入新报错。
 
-### `async` 函数传给 `addEventListener` → `no-misused-promises`
+### 期望 `void` 的回调返回 Promise → `@typescript-eslint/no-misused-promises`
 
-把 `async` 箭头函数直接交给期望 `void` 返回值的 API（`addEventListener`、`setTimeout` 等），会触发 `Promise returned in function argument where a void return was expected`。注意 `new Setting().onChange(async ...)` 等 Obsidian API **接受** Promise 回调，不会被标记；只有 DOM 的 `addEventListener` 这类才会。
+**Warning** — `Promise returned in function argument where a void return was expected.`
+
+检查事件监听器、定时器和其他回调参数的实际签名。若只接受 `void`，用同步回调调用异步函数并处理失败。若 API 明确接受 Promise，可保留 `async`。
 
 ```typescript
 // ❌
@@ -781,13 +853,15 @@ el.addEventListener('change', async () => {
     await this.plugin.saveSettings();
 });
 
-// ✅ 去掉 async，用 void 触发 fire-and-forget
+// ✅ 同步回调，显式处理保存失败
 el.addEventListener('change', () => {
-    void this.plugin.saveSettings();
+    void this.plugin.saveSettings().catch((error: unknown) => {
+        console.error('Failed to save settings', error);
+    });
 });
 ```
 
-> 去掉 `async` 后函数体内不能再用 `await`——把那一行 `await fn()` 改成 `void fn()`（同一次编辑里改完，否则是语法错误）。
+`void` 本身不会处理拒绝。若回调包含多个有顺序要求的 `await`，将它们一起提取到异步函数中，保留执行顺序。
 
 ### 多余的类型断言 → `no-unnecessary-type-assertion`
 
@@ -1208,14 +1282,16 @@ grep -n 'eslint-disable' src/*.ts | grep -v ' -- '
 
 ### 正则表达式问题
 
-**控制字符**：正则中直接写 `\x00` 等控制字符，触发 `no-control-regex`。改用 Unicode 转义或重构逻辑：
+**Warning** — `Unexpected control character(s) in regular expression: \x00, \x1f.`
+
+[ESLint `no-control-regex`](https://eslint.org/docs/latest/rules/no-control-regex) 同时检查十六进制和 Unicode 转义。`/[\u0000-\u001f]/` 仍会报警。若目的是检测或移除 ASCII 0–31，按字符码判断，保留空格及以上字符。
 
 ```typescript
-// ❌
-const re = /[\x00-\x1f]/;
+// 等价于 /[\x00-\x1f]/.test(text)
+const hasControl = Array.from(text).some(ch => ch.charCodeAt(0) < 32);
 
-// ✅
-const re = /[\u0000-\u001f]/;
+// 等价于 text.replace(/[\x00-\x1f]/g, '')
+const clean = Array.from(text).filter(ch => ch.charCodeAt(0) >= 32).join('');
 ```
 
 **多余转义**：`\S` 在字符类 `[...]` 外部是合法的，但某些位置会触发 `no-useless-escape`。去掉多余的反斜杠：
@@ -1484,13 +1560,27 @@ private renderSectionHeading(key: string, title: string) {
 **判断原则**：漏洞在 `devDependencies` 中且不进入构建产物，不影响插件用户，但审核机器人仍会发出警告——升级可消除警告，建议处理。
 
 ```bash
-pnpm audit          # 查当前漏洞（比 npm audit 更准确）
+pnpm audit          # npm 项目用 npm audit
 npm show @typescript-eslint/eslint-plugin version  # 查最新版
 ```
 
 升级 `@typescript-eslint` 时注意：
 - v8 要求 `typescript >= 4.8.4`，需同步升级
 - `@typescript-eslint/eslint-plugin` 和 `@typescript-eslint/parser` 版本必须一致
+
+### Warning — Dependency has a potential vulnerability advisory
+
+`semver` 的 [GHSA-rfgr-cjwv-66j6](https://github.com/advisories/GHSA-rfgr-cjwv-66j6) 涉及版本范围解析的正则拒绝服务风险。逐条核对锁文件中实际解析的版本，包括开发依赖和传递依赖。
+
+| 受影响版本 | 该系列首个修复版本 |
+|------------|--------------------|
+| `<5.7.3` | `5.7.3`（更早的主版本需评估升级兼容性） |
+| `>=6.0.0 <6.3.2` | `6.3.2` |
+| `>=7.0.0 <7.8.6` | `7.8.6` |
+
+1. 用 `pnpm why semver` 或 `npm ls semver --all` 找出所有引入路径。报告中列出受影响版本、上游包和公告链接。另行注明运行时是否将不可信的范围字符串传给 `satisfies`、`validRange` 等 API。
+2. 直接依赖升级到兼容的修复版本。传递依赖优先更新上游包或锁文件，必要时按受影响的版本范围限定 override，避免将多个主版本统一强制到 7.x。
+3. 更新锁文件后复查依赖树、运行对应的 `audit` 和项目构建，确认所有受影响的副本都已更新。
 
 ### pnpm 项目：用 overrides 修复传递依赖漏洞
 
@@ -1905,18 +1995,20 @@ Obsidian submission bot 对插件行为按三个级别分类：**Warning**（会
 
 | 级别 | 行为 | 触发模式 | 修复方向 |
 |------|------|----------|----------|
-| Warning | Direct Filesystem Access | `import * as fs from 'fs'`、`import { readFileSync } from 'fs'` | 对 vault 内路径改用 `app.vault.adapter`（`write`、`writeBinary`、`mkdir`）；对 vault 外路径（用户配置的导出路径等）`fs` 是唯一选项，需在注释中说明意图 |
+| Warning | Direct Filesystem Access | `fs`、`node:fs` 及其 `/promises` 子模块 | 可绕过 vault API 读写系统权限允许的文件。vault 内优先用 `app.vault` 或其 adapter，外部路径需核实用途与范围 |
 | Warning | Shell Execution | `import { exec } from 'child_process'`、`require('child_process')` | 无法接受——移除；若确实必要需充分说明 |
 | Warning | System Identity Information | `os.hostname()`、`os.userInfo()`、`os.networkInterfaces()`、身份相关环境变量读取 | 可能被用于设备指纹识别，审核会重点关注；直接调用应移除或说明用途——常见根因见下方专节 |
-| Recommendation | Vault Enumeration | `vault.getFiles()`、`vault.getMarkdownFiles()`、`vault.getAllLoadedFiles()` | 通常为必要功能（链接解析、搜索）；把循环范围收到实际需要的那一类文件即可，不必移除——详见下方专节 |
-| Recommendation | Clipboard Access | `navigator.clipboard.writeText()`、`navigator.clipboard.readText()` | 通常为 UX 功能（复制链接、代码块）；确认只在用户触发时调用，无需移除 |
-| Pass | Vault Read | `vault.read()`、`vault.cachedRead()` | 无需处理 |
+| Recommendation | Vault Enumeration | `vault.getFiles()`、`vault.getMarkdownFiles()`、`vault.getAllLoadedFiles()` | 可获取全库或全部 Markdown 文件的路径。已知路径时直接查找，否则缩小处理范围 |
+| Recommendation | Clipboard Access | `navigator.clipboard` 的 `read`、`readText`、`write`、`writeText` 等 | 系统剪贴板可能包含来自 Obsidian 外的内容。区分读写，核实用户触发时机和数据去向 |
+| Pass | Vault Read | `vault.read()`、`vault.cachedRead()` | 通过 Obsidian API 读取单个文件，无需修复。若先枚举再读取，单独报告枚举行为 |
 
 ### 检查命令
 
+从插件根目录搜索 JS/TS。核对别名、间接调用及实际用途，排除注释、纯类型导入和仅在构建时运行的脚本。
+
 ```bash
 # Direct Filesystem Access
-grep -rn "from 'fs'\|from \"fs\"\|require('fs')\|require(\"fs\")" src/ main.ts
+rg -n -t ts -t js "['\"](node:)?fs(/promises)?['\"]" .
 
 # Shell Execution
 grep -rn "child_process\|exec(\|spawn(" src/ main.ts
@@ -1925,10 +2017,13 @@ grep -rn "child_process\|exec(\|spawn(" src/ main.ts
 grep -rn "os\.hostname\|os\.userInfo\|os\.networkInterfaces" src/ main.ts
 
 # Vault Enumeration
-grep -rn "vault\.getFiles\|vault\.getMarkdownFiles\|vault\.getAllLoadedFiles" src/ main.ts
+rg -n -t ts -t js '\.(getFiles|getMarkdownFiles|getAllLoadedFiles)\s*\(' .
 
 # Clipboard Access
-grep -rn "navigator\.clipboard\|Clipboard" src/ main.ts
+rg -n -t ts -t js '\b(clipboard|Clipboard)\b' .
+
+# Vault Read (Pass)
+rg -n -t ts -t js '\bvault\??\.(read|cachedRead)\s*\(' .
 ```
 
 ### Warning: System Identity Information 的常见根因与修复
@@ -2011,13 +2106,12 @@ for (const file of plugin.app.vault.getFiles()) {
 ### Warning: Direct Filesystem Access 的修复决策
 
 ```typescript
-// ✅ vault 内路径 → 用 Obsidian adapter API，不触发 Warning
-import { FileSystemAdapter } from 'obsidian';
-const adapter = app.vault.adapter as FileSystemAdapter;
+// ✅ vault 内路径 → 用 Obsidian adapter API
+const adapter = this.app.vault.adapter;
 await adapter.write('relative/to/vault.md', content);
 await adapter.mkdir('relative/dir');
 
-// ✅ vault 外路径（用户配置的外部导出目录）→ fs 是唯一选项，加注释说明
+// ⚠️ vault 外路径（用户配置的外部导出目录）→ 保留 Warning 并说明用途
 // fs is required here: exportRoot is a user-configured absolute path outside the vault;
 // app.vault.adapter only resolves paths relative to the vault root.
 import * as fs from "fs";
@@ -2025,7 +2119,7 @@ fs.writeFileSync(path.join(exportRoot, 'file.html'), content, 'utf8');
 fs.mkdirSync(dir, { recursive: true });
 ```
 
-**判断原则**：如果写入目标是用户选择的 vault 外目录（如"导出到桌面"），`fs` 是合理且必要的，审核人通常会批准——但代码中需有注释说明理由，且不应读取任意路径。
+**判断原则**：核实导出目标由用户选择，文件操作限于该目录。确需保留 `fs` 时，注明用途并在报告中标记 `[KEPT: reason]`，注释不会消除警告。
 
 ## `/obsidian-plugin-publish [version]` Release Command
 
@@ -2175,9 +2269,11 @@ triggered, then stop — do not wait on or poll the CI run as part of this comma
 
 ## Report Format
 
+Group findings under **Behavior**, **Source code** and **Dependencies**. Include the severity and rule for each finding. For Pass entries, omit the fix. For dependency warnings, include the resolved version, dependency path and advisory link.
+
 ```
 [FILE:LINE]  <full offending line>
-  Rule:  <rule name>
+  Rule:  <Warning | Recommendation | Pass> — <rule name>
   Fix:   <what to change>
 ```
 
