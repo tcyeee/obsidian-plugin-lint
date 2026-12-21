@@ -2,7 +2,7 @@
 
 A [Claude Code](https://claude.com/claude-code) / Agent **skill** that runs a static-analysis lint pass over an Obsidian plugin before release.
 
-Paste an Obsidian community **submission bot** report to look up the checks and suggested fixes.
+Run the [pre-upload checks](SKILL.md#pre-upload-checks) before each submission or update. Paste an Obsidian community **submission bot** report to look up the checks and suggested fixes.
 
 - **Behavior** — direct filesystem access, vault enumeration, clipboard access and individual vault reads
 - **Obsidian API and ESLint rules** — `requestUrl` for network requests, inline styles, `innerHTML`, default hotkeys, `this.app`, `normalizePath()`, sentence case

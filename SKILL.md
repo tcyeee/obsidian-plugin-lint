@@ -10,6 +10,29 @@ model: haiku
 
 Run before every release. Review **Behavior** (vault, filesystem and clipboard access), **Source code** (Obsidian APIs, typed ESLint rules and CSS) and **Dependencies** (resolved versions and advisories). Keep the bot's Warning, Recommendation and Pass levels in the report.
 
+### Pre-upload checks
+
+每次上传（含重新提交和手动上传）都对实际候选版本做完整检查。以下各项逐项核对，记录不适用原因、未能验证的项目和保留的例外。收到旧报告时先按提交或 tag 核对文件与行号，再复查当前版本。
+
+- [设置页](#废弃-apipluginsettingtabdisplay--迁移到-getsettingdefinitions) — 对照 SDK、最低版本和实际渲染路径检查 `obsidianmd/settings-tab/no-deprecated-display`。
+- [类型安全](#同一表达式触发多条-no-unsafe--警告) — 分别查赋值、成员访问、传参，保留同一行的每个命中。
+- [void 回调](#期望-void-的回调返回-promise) — 查实际参数签名、Promise 规则及失败处理。
+- [Direct Filesystem Access](#warning-direct-filesystem-access-的修复决策) — 查源码、依赖和生产包，报告真实访问范围。
+
+从插件根目录按锁文件安装依赖，运行项目的类型检查、lint、测试和生产构建。用项目本地工具复核（以下为 npm 示例，替换为实际路径，对不同配置覆盖的 TS、TSX 文件分别执行）：
+
+```bash
+npm ls obsidian eslint-plugin-obsidianmd eslint typescript typescript-eslint @typescript-eslint/eslint-plugin
+file=src/settings/SettingTab.tsx
+rg -n 'getSettingDefinitions|display\(\)|refreshDomState' node_modules/obsidian/obsidian.d.ts
+./node_modules/.bin/tsc --noEmit -p tsconfig.json
+./node_modules/.bin/eslint --print-config "$file"
+./node_modules/.bin/eslint --format json "$file"
+npm run build
+```
+
+核对 [ESLint 配置](https://github.com/obsidianmd/eslint-plugin#usage) 中的规则级别、选项及类型信息来源（`projectService` 或 `project`），确认文件属于正确的 TS 项目。按 JSON 的 `ruleId`、行列和消息记录本地结果，另列社区报告的原始级别。缺规则、文件被忽略、类型解析失败或缺生产包时标明检查缺口并人工复核。单靠 `tsc` 通过或搜索零命中不能判定社区检查通过。
+
 ## Rules
 
 ### Official Obsidian ESLint Plugin Rules (`obsidianmd/eslint-plugin`)
@@ -19,7 +42,7 @@ Source: https://github.com/obsidianmd/eslint-plugin
 | Rule | What to check | Fix |
 |------|---------------|-----|
 | `no-static-styles-assignment` | `el.style.color = ...`, `el.style.cssText = ...`, `el.style.display = ...` (any inline style via JS) | CSS class: `el.addClass('my-class')`. For dynamic values: `setCssProps(el, { '--my-var': value })` or `setCssStyles(el, { display: value })` |
-| `no-unsupported-api` | An API whose current signature is newer than `minAppVersion` (e.g. `workspace.revealLeaf` returning `Promise<void>` requires 1.7.2) | Bump `manifest.json` `minAppVersion` to the version that introduced the API; see section below |
+| `no-unsupported-api` | An API whose current signature is newer than `minAppVersion` (e.g. `workspace.revealLeaf` returning `Promise<void>` requires 1.7.2) | Use a compatible API, guard optional features or review a higher minimum with the maintainer |
 | `obsidianmd/commands` (no plugin name) | `addCommand({ name })` repeats the plugin name (`"Open Day Echo timeline"` for plugin "Day Echo") | Drop the plugin name — Obsidian already prefixes it. `name: "Open timeline"` |
 | Sentence case | Button labels, settings headings, command names must use sentence case | Capitalize only first word and proper nouns |
 | No default hotkeys | `addCommand()` must not set `hotkeys: [...]` | Remove default hotkeys; let user configure |
@@ -709,15 +732,17 @@ await app.fileManager.trashFile(file);
 
 ### 同一表达式触发多条 `no-unsafe-*` 警告
 
-用插件项目的 `tsconfig.json` 和启用了类型信息的 ESLint 检查。按文件、位置和规则记录诊断，同一行可能有多个成员访问。沿调用链回溯到最早失去类型的位置。
+沿调用链回溯到最早失去类型的位置。以下三条 typescript-eslint 规则都需要类型信息。
 
 | Warning | 规则 | 检查点 |
 |---------|------|--------|
-| Unsafe member access on an `error` or `any` typed value | `@typescript-eslint/no-unsafe-member-access` | 读取属性或下标前确认对象类型 |
-| Passes unsafe values into typed parameters | `@typescript-eslint/no-unsafe-argument` | 核对实参与形参，先验证传入值 |
-| Unsafe assignment of an `error` or `any` typed value | `@typescript-eslint/no-unsafe-assignment` | 检查赋值右侧的返回类型 |
+| Unsafe member access on an `error` or `any` typed value | [`@typescript-eslint/no-unsafe-member-access`](https://typescript-eslint.io/rules/no-unsafe-member-access/) | 读取属性或下标前确认对象类型 |
+| Passes unsafe values into typed parameters | [`@typescript-eslint/no-unsafe-argument`](https://typescript-eslint.io/rules/no-unsafe-argument/) | 核对实参与形参，先验证传入值 |
+| Unsafe assignment of an `error` or `any` typed value | [`@typescript-eslint/no-unsafe-assignment`](https://typescript-eslint.io/rules/no-unsafe-assignment/) | 检查赋值右侧的返回类型 |
 
-`error` 可能来自无法解析的导入或缺失的类型声明，先运行项目的类型检查并修复上游错误。对于 `JSON.parse` 等返回的 `any`，在入口接收为 `unknown`，通过校验后再访问成员、赋值或传参。修复后重跑类型检查和 ESLint。
+先查导入、返回值和泛型推断。`error` 常指 TS 无法解析类型，核对模块解析、缺失或版本不匹配的声明、TS 版本和 `lib`，必要时用 `tsc --noEmit --skipLibCheck false` 查依赖声明。修复源头后重跑类型检查和 ESLint。
+
+对于 JSON、配置或第三方返回的真实 `any`，可先接收为 `unknown`，逐层验证结构和字段类型后再使用。为无效数据选择报错或安全默认值。类型断言、可选链和禁用规则都不能代替校验。
 
 ```typescript
 import { normalizePath } from 'obsidian';
@@ -791,20 +816,21 @@ grep -rn "as TFile\b\|as TFolder\b" src/ main.ts
 // ❌ — Unsafe assignment of an `any` value
 this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
 
-// ✅ 加类型断言
-this.settings = Object.assign({}, DEFAULT_SETTINGS, (await this.loadData()) as Partial<MyPluginSettings>);
+// ✅ isValidSettings 校验所有要合并的字段
+const saved: unknown = await this.loadData();
+this.settings = { ...DEFAULT_SETTINGS, ...(isValidSettings(saved) ? saved : {}) };
 ```
 
-`parseYaml()` 同理返回 `any`，直接赋值/return 触发同一条。先收到 `unknown`，再 `typeof === "object"` 收窄后断言：
+`parseYaml()` 同理返回 `any`，直接赋值/return 触发同一条。用校验实际字段的类型守卫收窄：
 
 ```typescript
 // ❌ — Unsafe assignment / return of an `any` value
 const parsed = parseYaml(trimmed);
 if (parsed && typeof parsed === "object") return parsed as BlockConfig;
 
-// ✅ 显式收为 unknown，收窄后再断言
+// ✅
 const parsed: unknown = parseYaml(trimmed);
-if (parsed && typeof parsed === "object") return parsed as BlockConfig;
+if (isBlockConfig(parsed)) return parsed;
 ```
 
 `JSON.parse()`（如读取 vault adapter 上缓存的 JSON 文件）是完全同样的模式——返回值是 `any`，直接赋值给 `const` 就触发 `no-unsafe-assignment`，即使后面只是喂给一个 `value is T` 类型守卫：
@@ -841,11 +867,13 @@ origBack();                                     // no-unsafe-call
 
 > 判断信号：若审核报告里 `no-unsafe-*` 几乎都落在 `xxx.bind(...)` 的赋值/调用处，几乎可断定就是这个开关没开。开启后先 `grep -rn "\.bind(\|\.call(\|\.apply(" src/ main.ts` 核对各处 `this` 绑定正确，再 `tsc -noEmit` 确认无新错误——本选项只会让类型更精确，极少引入新报错。
 
-### 期望 `void` 的回调返回 Promise → `@typescript-eslint/no-misused-promises`
+### 期望 `void` 的回调返回 Promise
 
 **Warning** — `Promise returned in function argument where a void return was expected.`
 
-检查事件监听器、定时器和其他回调参数的实际签名。若只接受 `void`，用同步回调调用异步函数并处理失败。若 API 明确接受 Promise，可保留 `async`。
+这条参数诊断对应 [`@typescript-eslint/no-misused-promises`](https://typescript-eslint.io/rules/no-misused-promises/#checksvoidreturn) 的 `checksVoidReturn`（默认开启，对象配置检查 `arguments` 是否被关闭）。[Obsidian 推荐配置](https://github.com/obsidianmd/eslint-plugin/blob/master/docs/rules/no-misused-promises.md)（实测 `eslint-plugin-obsidianmd@0.6.0`）关闭上游规则，启用 `obsidianmd/no-misused-promises`。以实际配置和输出为准，只有文案时别推断机器人使用的 ID。
+
+核对设置控件、监听器、定时器等参数的实际重载。只接受 `void` 时，用同步块调用异步函数并处理失败，避免 `async` 或表达式体隐式返回 Promise。若 API 明确支持异步回调，可保留 `async`，确认由谁等待并处理拒绝。
 
 ```typescript
 // ❌
@@ -923,7 +951,7 @@ const editorRoot = el.closest<HTMLElement>(".cm-editor");
 
 ### 核实 no-unsafe-* / no-unnecessary-type-assertion 报告是否已过时
 
-审核报告里的行号对应的是**提交时的某个历史 commit**，如果这之后已经给相关接口补上了显式类型（例如给 `parseYaml()` 的结果定义了具体 interface 并 `as` 过一次），报告里那几行在当前代码里可能已经不再是 `any` 了。逐条盲目"修复"已经安全的代码没有意义，先核实：
+审核报告里的行号对应的是**提交时的某个历史 commit**，如果这之后已经给相关接口补上了显式类型（例如给 `parseYaml()` 的结果加了字段校验和类型守卫），报告里那几行在当前代码里可能已经不再是 `any` 了。逐条盲目"修复"已经安全的代码没有意义，先核实：
 
 ```bash
 # 用项目自己的 tsconfig + 完全一致的 TypeScript 版本，查询某个表达式的实际推断类型
@@ -946,27 +974,7 @@ EOF
 cp /tmp/check-types.mjs . && node check-types.mjs; rm check-types.mjs
 ```
 
-若脚本打印出的类型是具体的 interface/union 而不是 `any`，说明该处已经被之前的类型标注修复过，报告是陈旧的——无需改代码，但值得在下一次提交审核前确认问题确实不再出现。
-
-**轻量核实法（不用起 TS API 脚本）**：当报告落在一次简单的方法/属性调用上（`x.includes(...)`、`x.push(...)`、`x.filter(...)` 这类），不必上 TS Compiler API——直接 grep 出该变量/字段的声明处，看它是不是已经有具体类型（`string[]`、`WorkspaceLeaf[]` 等具名类型），而不是 `any` 或未标注：
-
-```bash
-# 例：报告称 src/single-page/LeafCache.ts:52 的 no-unsafe-call
-grep -n "private queue" src/single-page/LeafCache.ts   # -> private queue: WorkspaceLeaf[] = [];
-```
-
-若声明已经是具名类型，`tsc -noEmit` 也不报错，那么该行当前是类型安全的，报告陈旧，跳过。**已核实为陈旧的一批**（2026-07-07 报告，对照当前代码全部已有具名类型，`pnpm build` 的 `tsc -noEmit` 通过）：
-
-| 报告位置 | 变量/字段声明 | 结论 |
-|---------|---------------|------|
-| `src/SettingTab.ts:100` | `listThemes(): string[]`（`main.ts`），`names.includes(...)` | `names` 是 `string[]`，非 `any` |
-| `src/onboarding/OnboardingManager.ts:233` | `onboardingDone: string[]`（`src/core/settings.ts`），`done.includes(label)` | `done` 是 `string[]` |
-| `src/onboarding/OnboardingManager.ts:272` | 同上，`settings.onboardingDone.includes(active.label)` | 同上 |
-| `src/single-page/LeafCache.ts:52` | `private queue: WorkspaceLeaf[]`，`rootLeaves.includes(l)` | `rootLeaves: WorkspaceLeaf[]`，非 `any` |
-
-> 这批例子的共性：都是 `Array.prototype` 方法（`includes`/`push`/`filter`）调用在一个早已声明为具名数组类型的字段/变量上——不存在这几个方法签名退化为 `any` 的原因，说明审核报告采样的是更早（未加类型标注前）的历史 commit。核实后无需改代码，但下次提交前仍建议留意同一位置是否重新出现（例如该字段的声明被误改回宽类型）。
-
-> **⚠️ 2026-07-10 更正——上面这整批"已核实为陈旧"的结论是错的。** Obsidian 官方审核在 2026-07-10 对同一仓库（`obsidian-minimalism-ui`）重新给出了几乎一模一样的报告：`SettingTab.ts:100`、`OnboardingManager.ts:233`、`OnboardingManager.ts:272`、`LeafCache.ts:52` 全部原样复现，外加 `RightSidebarButtonManager.ts` 六处新增命中——逐一核对后，六处新增命中同样全部落在 `.includes(` 调用上（`path.includes(...)` × 4、`this.leafOrder.includes(...)` × 1、以及一处 `const inStack = ... path.includes(...)` 的赋值）。**这批诊断三天后原样复现，且新文件里的命中同样 100% 落在 `.includes()` 上，说明"陈旧报告"的解释是错的——根因当时就存在，只是"轻量核实法"（只查字段声明是否具名数组类型）问的问题不对。** 真正的判断标准不是"这个数组变量有没有具名类型"，而是"`.includes()` 这个*方法本身*在这个项目的有效 `lib` 集合里是否真的被声明"——这是两个独立的问题，具名数组类型（`string[]`、`WorkspaceLeaf[]`）完全不能证明 `.includes` 方法存在，因为该方法来自 `lib.es2016.array.include.d.ts`，是否加载取决于 `tsconfig.json` 的 `"lib"` 字段，与数组元素类型无关。详见下方新增小节，附完整根因定位与验证过程。
+具名变量和 `tsc` 通过都不足以判定报告过时。检查告警处的成员、调用结果和实参类型，并在对应版本用相同配置重跑类型感知的 ESLint。例如数组类型是 `string[]` 也不保证有效 `lib` 声明了 `.includes()`，见下节。
 
 ### `.includes()` 等 ES2016+ 数组方法在审核环境里被判定为 `error` type——`tsconfig.json` 的 `"lib"` 差一版，靠 `@types/node` 意外补齐
 
@@ -1340,7 +1348,7 @@ grep -n 'frontmatter\?\.' src/*.ts main.ts
 
 ### `no-floating-promises` — Promise 未被处理
 
-onClick / 事件回调是同步函数，无法 `await`。在其中调用 `async` 方法时，返回的 Promise 被"悬空"，触发 `Promises must be awaited...`。用 `void` 显式标记 fire-and-forget：
+这条检查未处理的 Promise 表达式。同步回调内也要处理拒绝，另见 [void 回调](#期望-void-的回调返回-promise)。
 
 ```typescript
 // ❌ — doPublish returns Promise, unhandled inside sync onClick
@@ -1350,7 +1358,7 @@ menu.addItem(item => item.onClick(() => {
 
 // ✅
 menu.addItem(item => item.onClick(() => {
-    void this.doPublish(file, subNotes);
+    void this.doPublish(file, subNotes).catch((error: unknown) => console.error(error));
 }));
 ```
 
@@ -1366,8 +1374,9 @@ Obsidian 的 `FrontMatterCache` 扩展 `Record<string, any>`，所有动态字�
 // ❌ — frontmatter.share_link 是 any
 const shareLink = cache?.frontmatter?.share_link ?? "";
 
-// ✅ — 用 as 收窄
-const shareLink = (cache?.frontmatter?.["share_link"] as string | undefined) ?? "";
+// ✅
+const raw: unknown = cache?.frontmatter?.["share_link"];
+const shareLink = typeof raw === "string" ? raw : "";
 
 // ✅ — processFrontMatter 回调里：显式标注参数类型
 await fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
@@ -1429,11 +1438,16 @@ declare module "ali-oss" {
 
 ### 废弃 API：`PluginSettingTab.display()` → 迁移到 `getSettingDefinitions()`
 
-机器人原文：`` `display` is deprecated. Since 1.13.0. Use {@link getSettingDefinitions} instead. `` Obsidian 1.13.0 把 Settings Tab 的渲染方式从"整体重写 `display()`"改成声明式的 `getSettingDefinitions()`：只要这个方法返回非空数组，框架就完全接管渲染，`display()` 根本不会被调用（不是"两者都执行、`display()` 优先级更低"）。**先确认这条报告不是陈旧的**——若仓库的 `node_modules/obsidian/obsidian.d.ts` 里 `getSettingDefinitions` 还不存在（`grep -n getSettingDefinitions node_modules/obsidian/obsidian.d.ts`），说明本地 `obsidian` 类型包版本早于 1.13.0，先升级 `obsidian` devDependency 再动手。
+**Warning** — Uses the deprecated `display()` method on a settings tab.
 
-**不要用 `eslint-disable` 压制了事——完整迁移的风险比看起来小，因为可以把原有的命令式 `Setting` 构建代码几乎原样保留**，只是换了一层入口。关键决策：
+[`obsidianmd/settings-tab/no-deprecated-display`](https://github.com/obsidianmd/eslint-plugin/blob/master/docs/rules/settings-tab/no-deprecated-display.md) 检查具体的 `PluginSettingTab` 子类。在有效 `minAppVersion >= 1.13.0` 且已实现 `getSettingDefinitions()` 时，检查是否残留 `display` 方法或字段。它与 SDK 的弃用提示、缺少设置搜索定义的 `prefer-setting-definitions` 是不同诊断。核对规则选项覆盖值、根目录 `manifest.json` 和已安装的 `obsidian` 声明（旧 SDK 可能仍要求实现抽象的 `display()`）。别名、间接继承等可能漏检。
 
-**用 `render`-type definition 包住原有代码，不要用 `control`+`key` 的声明式绑定。** `SettingDefinition` 联合里有两种形态：`control`-type（`{ control: { type: 'toggle', key: 'foo', ... } }`，框架通过 `getControlValue(key)`/`setControlValue(key, value)` 读写，需要新增一层按 key 分发的存取逻辑）和 `render`-type（`{ render: (setting: Setting) => {...} }`，框架建好一个空的 `Setting` 行传进来，剩下的完全由你摆布）。已有的 `new Setting(el).setName(...).addToggle(...).onChange(...)` 代码几乎可以逐字保留在 `render` 回调里，只是把 `new Setting(container)` 换成回调参数 `setting`——风险和改动量都远小于为每个字段重新设计 `key`/`getControlValue`/`setControlValue`：
+按[官方迁移指南](https://github.com/obsidianmd/obsidian-developer-docs/blob/main/en/Plugins/Guides/Migrate%20to%20declarative%20settings.md)选择：
+
+- **最低版本为 1.13.0 或更高**：把设置行、事件和清理逻辑迁入声明式 API，更新主动刷新入口，确认定义始终非空后删除多余的 `display()` 和专用依赖。只有非空数组会接管渲染。始终返回 `[]` 的桩会被当前规则跳过，条件性返回空数组仍可能告警，先验证回退路径。
+- **最低版本低于 1.13.0**：保留可工作的 [`display()` 回退](https://github.com/obsidianmd/eslint-plugin/blob/master/docs/rules/settings-tab/require-display.md)，可同时提供声明式定义。对 `update()`、`refreshDomState()` 等新调用单独核查 [`obsidianmd/no-unsupported-api`](https://github.com/obsidianmd/eslint-plugin/blob/master/docs/rules/no-unsupported-api.md)，使用受支持的版本守卫或旧版 API。保留必要回退时说明原因，勿为消警擅自提高最低版本。
+
+重跑类型检查和 lint，在最低支持版本与当前版本验证打开、刷新、保存、重新打开及可用时的设置搜索。以下示例用 `render` 复用现有控件，标准控件也可使用 `control` 和 `key`。
 
 ```typescript
 // 之前（imperative display()）
@@ -1446,15 +1460,15 @@ new Setting(sectionEl)
             await this.plugin.saveSettings();
         }));
 
-// 之后（getSettingDefinitions，render-type，逻辑逐字保留）
+// 之后（getSettingDefinitions，render 回调）
 {
     name: t('hideTabBar'),
     render: (setting) => {
         setting.addToggle(toggle => toggle
             .setValue(this.plugin.settings.hideTabBar)
-            .onChange(async v => {
+            .onChange(v => {
                 this.plugin.settings.hideTabBar = v;
-                await this.plugin.saveSettings();
+                void this.plugin.saveSettings().catch((error: unknown) => console.error(error));
             }));
     },
 },
@@ -1499,7 +1513,7 @@ private renderSectionHeading(key: string, title: string) {
             const nowCollapsed = !this.isCollapsed(key);
             this.plugin.settings.collapsedSections[key] = nowCollapsed;
             headingEl.toggleClass('is-collapsed', nowCollapsed);
-            void this.plugin.saveSettings();
+            void this.plugin.saveSettings().catch((error: unknown) => console.error(error));
             this.refreshDomState();   // 只重估 visible 谓词，不整体重渲染
         });
     };
@@ -1508,26 +1522,9 @@ private renderSectionHeading(key: string, title: string) {
 
 **两种重渲染入口，按改动性质选：** `this.update()` 重新调用 `getSettingDefinitions()` 并整体重渲染——用在会改变*渲染文本本身*的场景（如切换语言后 `name`/`desc` 都是求值一次的静态字符串，不会自动跟着语言状态变化，必须整体重建）。`this.refreshDomState()` 只重估每个 definition 的 `visible`/`disabled` 谓词函数并原地切 CSS，不重建 DOM——用在结构不变、只是某一行该不该显示发生变化的场景（分组折叠、"高级选项开启后才显示的附属字段"），比整体 `update()` 更轻量，是这两种场景下的官方推荐用法（文档原文："Cheap: toggles CSS state in place, no re-render."）。
 
-**别忘了同步升 `manifest.json` 的 `minAppVersion` 到 `"1.13.0"`**（`getSettingDefinitions`/`refreshDomState`/`update` 均标注 `@since 1.13.0`）——否则会立刻触发本文档"`no-unsupported-api`"一节描述的问题。这是一次真正的破坏性提升（老版本 Obsidian 用户将无法更新到这个版本的插件），迁移前应与维护者确认可以接受。
+#### 仅支持 1.13.0 及以上版本时的迁移清单（obsidian-better-link-display，2026-08-16）
 
-**⚠️ 真实案例：这个破坏性提升曾经被直接 revert（obsidian-minimalism-ui，commit `f56f8f0`，2026-07-14）。** 该仓库 `minAppVersion` 长期锁定在 `1.7.2`，早先按上面的做法把 `display()` 整个删掉、只留 `getSettingDefinitions()`，随手把 `minAppVersion`/`versions.json` 一并升到 `1.13.0`——维护者随后判断"为了搜索索引这一个次要收益，切断所有 1.7.2–1.12.x 用户的更新通道不划算"，整体回退回纯 `display()` 实现。
-
-**⚠️⚠️ 2026-07-22 更正——下面这条"双路径方案"本身是错的，已被官方审核实测证伪，不要再用。** 2026-07-21 曾在这里记录过一个"不破坏兼容性"的双路径方案：`display()` 和 `getSettingDefinitions()` 并存，把所有 `this.update()`/`this.refreshDomState()` 调用都包一层 `typeof this.update === 'function'` 运行时判断，理由是"老版本运行时这两个方法不存在，加判断后不会抛错，minAppVersion 就不用动"。这套方案提交审核后，**被 Obsidian 官方审核直接判定为 `obsidianmd/no-unsupported-api` Error**（"Uses Obsidian APIs newer than the declared minAppVersion"），精确命中了那个 `typeof this.update === 'function'` 判断内部的 `this.update()` 调用行、以及 `renderSectionHeading` 里裸调用的 `this.refreshDomState()` 行——**审核机器人做的是纯静态分析：只看"这个调用点引用的 API 签名版本是否 ≤ minAppVersion"，完全不理解、也不执行任何运行时判断逻辑**。换句话说，`no-unsupported-api` 检查的是*文本里出现的调用点*，不是*运行时是否可达*——哪怕这行代码被包在一个只在新版本才会为真的 `if` 分支里，只要它在源码里以文本形式引用了 `SettingTab.update`/`refreshDomState`，机器人就会报错，且是 Error 级别（直接拒绝发布），不是 Warning。
-
-**正确结论：只要 `minAppVersion` 不打算提升到 `1.13.0`，`getSettingDefinitions()`/`this.update()`/`this.refreshDomState()` 就不能出现在这个文件的任何代码路径里，无论是否加运行时守卫。** 没有"鱼与熊掌兼得"的中间方案——两条路只能二选一：
-
-- **A. 提升 `minAppVersion` 到 `1.13.0`**，只保留 `getSettingDefinitions()`，删掉 `display()`——这是 obsidian.d.ts 注释和大多数指南默认假设的路径，但代价是切断所有 `1.7.2`–`1.12.x` 用户的更新通道，必须与维护者确认这个代价可接受（该仓库两次判断都是不接受）。
-- **B. 完全不实现 `getSettingDefinitions()`，只保留 `display()`。** 审核报告里"does not implement getSettingDefinitions()"这条留作永久性的、不可修的 Warning/Recommendation（不是 Error，不阻断发布）——这是唯一在保持低 `minAppVersion` 前提下能通过审核的选择。`configureX(setting: Setting)` 这种把每个设置项的构建逻辑拆成独立私有方法、被 `display()` 里的 `new Setting(sectionEl)` 调用的写法仍然是好的代码组织，可以保留，只是不要再画蛇添足地为它们外加一层 `getSettingDefinitions()` 声明式包装。
-
-第二个数据点（obsidian-better-link-display，2026-08-15）：`minAppVersion` 是 `1.0.0`，审核同时给出 `does not implement getSettingDefinitions()`（Warning）和 `` `display` is deprecated ``（Recommendation）——当天按方案 B 留着不修，因为这个仓库的整套设计（styles.css 不依赖任何新语法、代码不用任何 1.0.0 之后的 API）就是围绕"尽可能低的 minAppVersion"展开的。**这两条都不是 Error，不阻断发布**；提交前确认报告里它们的级别，别把 Warning 当成必须清零的项而去做破坏性升级。
-
-**⚠️ 2026-08-16 更新——同一个仓库（obsidian-better-link-display）第二天改走了方案 A。** 结论不是"B 是对的、A 是错的"，而是**A/B 是一个产品决策而非技术判断，必须由维护者拍板，不能由代码里的历史痕迹自动推导**：同一个仓库、同一条 Warning、同一个 `minAppVersion 1.0.0` 的设计初衷，隔一天就得到了相反的答案。所以修正上一版这里写的"直接选方案 B"——**正确做法是把两条路的代价摆清楚后问维护者**（A：切断 `1.0.0`–`1.12.x` 用户更新通道，换来设置项进入搜索索引；B：Warning 永久留着，不阻断发布），只有"运行时守卫 + 双路径"那条折中是**技术上**已被实测堵死、不需要问也不能选的。
-
-#### 方案 A 迁移清单（obsidian-better-link-display，2026-08-16 实测走通，`tsc -noEmit` + 32 个单测通过）
-
-除了上面已经写过的 `render`-type 包法、语句体丢弃返回值、`items` 类型收窄之外，这次新踩到/新确认的点：
-
-1. **`display()` 直接删掉即可，不用留空实现。** `SettingTab.display()` 在 1.13 的 `obsidian.d.ts` 里是**非 abstract** 的普通方法（`PluginSettingTab` 本身是 `abstract class`，但没有把 `display` 声明为 abstract），子类不实现照样编译通过。注释原文也确认了语义："Not called when `getSettingDefinitions` returns a non-empty array … Only implement display() as a fallback for plugins that need to support Obsidian versions older than 1.13.0."
+1. 删除 `display()` 前确认已覆盖所有渲染分支。提高最低版本会影响旧版用户的更新，先与维护者确认。
 2. **`new Setting(el).setName(x).setHeading()` 的等价物是分组，不是某个 "heading" 型 definition。** 原来靠 `setHeading()` 排出来的"标题 + 若干行"的视觉分组，迁移后写成 `{ type: 'group', heading: t('...'), items: [...] }`；`type` 字段是必填的（`'group' | 'list'`）。
 3. **`SettingDefinitionBase.name` 是必填 `string`——纯展示性的行也得有名字。** 本仓库有一行是"外观预览"（一个假的书签样本，本身没有任何文案），迁移前它靠 `new Setting(el).setName().setDesc()` + 往 `controlEl` 里塞 DOM 实现。definition 里没有"无名行"这种形态，所以 `name`/`desc` 照填，DOM 构建全部挪进 `render` 回调（`setting.controlEl.createDiv(...)`、`setting.settingEl.addClass(...)` 这些在回调里原样可用，因为拿到的就是框架建好的那个 `Setting` 实例）。
 4. **`versions.json` 要补历史条目，光改 `manifest.json` 不够。** `manifest.json` 的 `minAppVersion` 描述的是**下一个**要发的版本，`versions.json` 是"插件版本 → 该版本要求的最低 app 版本"的历史映射表，老版本 Obsidian 靠它回退到最后一个兼容的插件版本。`version-bump.mjs` 是在 `npm version` 时读当时的 manifest 写进去的，所以**必须先确认表里没有缺口再改 manifest**——本仓库 `1.0.2` 已打 tag 发布但 `versions.json` 里漏了这条，如果直接把 manifest 改成 `1.13.0` 就发下一版，1.12 及以下的用户会因为查不到 `1.0.2` 的条目而拿不到最后那个兼容版本：
@@ -1607,7 +1604,7 @@ overrides:
 |------|------|-----|
 | `description` | 以插件名开头（如 `"Image Cluster helps you..."`) | 直接描述功能，去掉开头的插件名 |
 | `description` | 包含 "Obsidian" 一词 | 删除该词——由插件目录的上下文隐含，写出来是多余的 |
-| `minAppVersion` | 低于代码中实际使用的 API 所需版本 | 升高 `minAppVersion` 至 API 要求的最低版本 |
+| `minAppVersion` | 低于必需 API 所需版本 | 核实兼容方案及最低版本，见下文 |
 
 **Release tag 严禁加 `v` 前缀**：Obsidian 官方明确要求 GitHub Release 的 tag 必须与
 `manifest.json` 的 `version` 字段逐字符相等（`1.0.0`，不是 `v1.0.0`）——这是 Obsidian 侧
@@ -1644,7 +1641,7 @@ this.app.workspace.revealLeaf(leaf);
 await this.app.workspace.revealLeaf(leaf);   // manifest.json: "minAppVersion": "1.7.2"
 ```
 
-> 关键：`no-unsupported-api` **只能靠升 `minAppVersion`（或换用旧版兼容 API）修复**——加 `void`/`await` 只解决 floating-promise，不解决本条。同一行同时报这两条时，先升 minAppVersion，再 await。
+> `void` 或 `await` 不能解决 API 版本不兼容。优先用兼容 API，或按当前规则支持的方式用 `requireApiVersion()` 保护可选功能并提供回退。核对守卫本身的最低版本，确需提高 `minAppVersion` 时与维护者确认。
 
 ```bash
 # 找出 processFrontMatter 调用
@@ -1652,8 +1649,6 @@ grep -rn "processFrontMatter" src/
 # 对照 manifest.json 中的 minAppVersion
 cat manifest.json | grep minAppVersion
 ```
-
-若 `minAppVersion` 低于 API 所需，需二选一：升高 `minAppVersion`，或改用兼容旧版本的替代实现。
 
 **不要靠上面那张表猜版本——`obsidian.d.ts` 每个成员上方就写着 `@since`，直接查。** 报告只给出文件行号（例如 `src/settings.ts:162`），先看那一行调了哪些 Obsidian API，再逐个在类型定义里读它自己的 `@since`（注意：`@since` 挂在**成员**上，不是类上，同一个类里不同方法版本可以差很多）：
 
@@ -1679,7 +1674,7 @@ button.buttonEl.disabled = true;
 button.setButtonText(t("token.testing"));   // setButtonText 是 @since 0.9.7，可以留
 ```
 
-> 选择依据：`minAppVersion` 是对用户的兼容性承诺，升它会切断老版本用户的更新通道（同样的权衡见上面 `getSettingDefinitions` 一节）。因此顺序是：① 能用底层 DOM 属性/老签名等价替代 → 替代；② 替代不了（真正的新功能，如 deferred views、声明式设置）→ 升 `minAppVersion` 并同步 `versions.json`，且要跟维护者确认。**改完在代码旁留一句注释说明为什么不用那个更顺手的 API**，否则下一个人会"顺手改回去"。
+> 选择依据：`minAppVersion` 是对用户的兼容性承诺，升它会切断老版本用户的更新通道（同样的权衡见上面 `getSettingDefinitions` 一节）。因此顺序是：① 能用底层 DOM 属性/老签名等价替代 → 替代；② 无法替代且无法在旧版回退 → 升 `minAppVersion` 并同步 `versions.json`，且要跟维护者确认。**改完在代码旁留一句注释说明为什么不用那个更顺手的 API**，否则下一个人会"顺手改回去"。
 
 ```json
 // ❌
@@ -1995,7 +1990,7 @@ Obsidian submission bot 对插件行为按三个级别分类：**Warning**（会
 
 | 级别 | 行为 | 触发模式 | 修复方向 |
 |------|------|----------|----------|
-| Warning | Direct Filesystem Access | `fs`、`node:fs` 及其 `/promises` 子模块 | 可绕过 vault API 读写系统权限允许的文件。vault 内优先用 `app.vault` 或其 adapter，外部路径需核实用途与范围 |
+| Warning | Direct Filesystem Access | `fs`、`node:fs` 及其 `/promises` 子模块 | 可绕过 vault API 读写系统权限允许的文件。vault 内优先用 `app.vault`，外部路径需核实用途与范围 |
 | Warning | Shell Execution | `import { exec } from 'child_process'`、`require('child_process')` | 无法接受——移除；若确实必要需充分说明 |
 | Warning | System Identity Information | `os.hostname()`、`os.userInfo()`、`os.networkInterfaces()`、身份相关环境变量读取 | 可能被用于设备指纹识别，审核会重点关注；直接调用应移除或说明用途——常见根因见下方专节 |
 | Recommendation | Vault Enumeration | `vault.getFiles()`、`vault.getMarkdownFiles()`、`vault.getAllLoadedFiles()` | 可获取全库或全部 Markdown 文件的路径。已知路径时直接查找，否则缩小处理范围 |
@@ -2007,8 +2002,10 @@ Obsidian submission bot 对插件行为按三个级别分类：**Warning**（会
 从插件根目录搜索 JS/TS。核对别名、间接调用及实际用途，排除注释、纯类型导入和仅在构建时运行的脚本。
 
 ```bash
-# Direct Filesystem Access
-rg -n -t ts -t js "['\"](node:)?fs(/promises)?['\"]" .
+# Direct Filesystem Access — 显式指定实际上传的每个 JS 文件，包括被 gitignore 忽略的产物
+fs_pattern="['\"\`](node:)?fs(/promises)?['\"\`]"
+rg -n -t ts -t js "$fs_pattern" .
+rg -n --column -o "$fs_pattern" main.js
 
 # Shell Execution
 grep -rn "child_process\|exec(\|spawn(" src/ main.ts
@@ -2105,21 +2102,12 @@ for (const file of plugin.app.vault.getFiles()) {
 
 ### Warning: Direct Filesystem Access 的修复决策
 
-```typescript
-// ✅ vault 内路径 → 用 Obsidian adapter API
-const adapter = this.app.vault.adapter;
-await adapter.write('relative/to/vault.md', content);
-await adapter.mkdir('relative/dir');
+这是社区 **Behavior** 警告，没有对应的同名 ESLint ID。上面的搜索仅定位候选。核对静态导入、`require`、动态导入和封装调用，追到实际读写点。区分构建脚本、类型引用、未打包代码、包内未执行分支和运行时访问。
 
-// ⚠️ vault 外路径（用户配置的外部导出目录）→ 保留 Warning 并说明用途
-// fs is required here: exportRoot is a user-configured absolute path outside the vault;
-// app.vault.adapter only resolves paths relative to the vault root.
-import * as fs from "fs";
-fs.writeFileSync(path.join(exportRoot, 'file.html'), content, 'utf8');
-fs.mkdirSync(dir, { recursive: true });
-```
-
-**判断原则**：核实导出目标由用户选择，文件操作限于该目录。确需保留 `fs` 时，注明用途并在报告中标记 `[KEPT: reason]`，注释不会消除警告。
+1. 用发布配置重建，检查压缩后的 `main.js` 和分块（含 external 留下的模块加载）。用 source map 或 esbuild metafile 定位来源，再用 `npm explain <包名>` 或 `pnpm why <包名>` 追直接及传递依赖。能移除的改用无文件访问的入口或依赖，重建复查。仅锁文件命中不能证明插件访问了文件。
+2. vault 内可见文件优先用 [Vault API](https://docs.obsidian.md/Plugins/Vault)（如 `app.vault.read(file)`、`app.vault.process(file, fn)`），隐藏目录等确实无法覆盖时才用 `app.vault.adapter`。使用规范化的 vault 相对路径。
+3. 确需直接访问（如用户选择的外部导出目录）时，限制触发条件、目录和读写权限，防止越界。按[移动端指南](https://docs.obsidian.md/Plugins/Getting+started/Mobile+development)核对依赖加载时机，必需 Node 的插件声明 `isDesktopOnly: true`，可选功能在移动端不得加载 Node 模块。
+4. 在 README 和提交说明中声明真实访问，在报告中保留 Warning 和 `[KEPT: reason]`，注明来源（含依赖链）、用途、触发方式、路径范围、读写操作及平台限制。不得用混淆、拼接模块名、改走其他接口或转移到依赖来隐藏相同访问。注释和声明不会消除警告。
 
 ## `/obsidian-plugin-publish [version]` Release Command
 
@@ -2227,7 +2215,9 @@ silently.
 3. Stage `manifest.json`, `package.json` (if touched), and the changelog file (if one was written),
    then commit — match this repo's existing convention for these commits (e.g. `chore(release): bump
    version to $NEW_VERSION`, visible in its own `git log`).
-4. Tag that commit as an **annotated** tag, using the notes fragment from Step 2 as the tag message —
+4. Run the [pre-upload checks](#pre-upload-checks) on the release commit and its production bundle.
+   Report findings and coverage gaps before tagging. Recheck any changes to the candidate.
+5. Tag that commit as an **annotated** tag, using the notes fragment from Step 2 as the tag message —
    this is what lets CI hand back real release notes without depending on any particular changelog file
    format:
    ```bash
